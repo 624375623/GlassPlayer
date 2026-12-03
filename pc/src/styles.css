@@ -1690,6 +1690,44 @@ input[type='range']::-webkit-slider-thumb {
   padding: 6px 16px 16px;
 }
 
+/* 面板内的「搜索 / 设置」分页 */
+.dm-panel .ph h3 {
+  flex: 0 0 auto;
+}
+
+.dm-tabs {
+  flex: 1 1 auto;
+  max-width: 156px;
+  margin: 0 auto;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.dm-tab {
+  flex: 1;
+  height: 25px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.dm-tab:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dm-tab.on {
+  color: #fff;
+  background: rgba(120, 139, 255, 0.34);
+}
+
 .bsl {
   display: flex;
   align-items: center;
@@ -2243,4 +2281,12 @@ input[type='range']::-webkit-slider-thumb {
 .hline .done {
   color: var(--good);
   font-weight: 600;
+}
+
+.dm-hint {
+  margin: -4px 0 10px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.32);
+  letter-spacing: 0.1px;
 }

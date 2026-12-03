@@ -6,6 +6,8 @@ const { app } = require('electron')
 const DEFAULTS = {
   settings: {
     theme: 'light',
+    // 启动时默认打开哪个页面：library / cloud / resource / history
+    startTab: 'library',
     defaultSpeed: 1,
     volume: 0.9,
     muted: false,
@@ -27,7 +29,7 @@ const DEFAULTS = {
     danmakuOpacity: 0.92,
     danmakuScale: 1,
     danmakuSpeed: 1,
-    danmakuArea: 0.62,
+    danmakuArea: 0.6,
     danmakuShowScroll: true,
     danmakuShowTop: true,
     danmakuShowBottom: true,

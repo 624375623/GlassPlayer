@@ -38,9 +38,18 @@ export class DanmakuEngine {
   private lastTime = 0
   private cfg: DanmakuConfig
   private dpr = 1
-  private topLanes: number[] = []
-  private bottomLanes: number[] = []
-  private scrollLanes: number[] = []
+  /**
+   * flowLanes 是三种弹幕共用的一张轨道时间表。
+   * 滚动与顶部弹幕的 y 从显示区域顶部往下排（idx * lineHeight），底部弹幕优先抢最靠下的行，
+   * 但 y 同样按 idx 计算 —— 分表的话显示区域一小，顶部/底部就会和滚动弹幕叠在同一行。
+   */
+  private flowLanes: number[] = []
+  /** 每行最后一条滚动弹幕彻底飘出画面的时间：顶部/底部这种静态居中的弹幕要等它走了才能占这行 */
+  private laneTail: number[] = []
+  /** 滚动弹幕上一次落到的行，用于轮转，避免稀疏时全挤在第一行 */
+  private flowCursor = 0
+  /** 轨道全忙被丢弃的条数，仅供调试探针读取 */
+  dropped = 0
   private fontFamily = '"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif'
   enabled = true
 
@@ -52,7 +61,17 @@ export class DanmakuEngine {
   }
 
   setConfig(cfg: DanmakuConfig) {
+    const relayout =
+      Math.abs((cfg.area || 0) - (this.cfg.area || 0)) > 0.001 ||
+      Math.abs((cfg.scale || 0) - (this.cfg.scale || 0)) > 0.001
     this.cfg = cfg
+    // 显示区域或字号变了，轨道行数与行高就变了，正在飞的那些会跑到区域外，
+    // 这里做一次「软重置」：清掉在屏弹幕与轨道占用，但不回退 cursor，避免从头重播。
+    if (relayout) {
+      this.active = []
+      this.flowCursor = 0
+      this.clearLanes()
+    }
   }
 
   setItems(items: DanmakuItem[]) {
@@ -87,13 +106,14 @@ export class DanmakuEngine {
     this.active = []
     this.cursor = 0
     this.lastTime = 0
+    this.dropped = 0
+    this.flowCursor = 0
     this.clearLanes()
   }
 
   private clearLanes() {
-    this.topLanes = []
-    this.bottomLanes = []
-    this.scrollLanes = []
+    this.flowLanes = []
+    this.laneTail = []
   }
 
   resize() {
@@ -116,33 +136,63 @@ export class DanmakuEngine {
 
   private laneCount() {
     const h = this.canvas.height / this.dpr
-    const usable = h * Math.min(1, Math.max(0.2, this.cfg.area))
+    const usable = h * Math.min(1, Math.max(0.1, this.cfg.area))
     return Math.max(1, Math.floor(usable / this.lineHeight()))
   }
 
-  private pickLane(kind: 'scroll' | 'top' | 'bottom', now: number, width: number, duration: number): number {
+  /**
+   * 给一条弹幕分配轨道，返回 -1 表示当前没有可用轨道、这条直接不显示。
+   *
+   * 显示区域调小以后轨道会跟着变少（area=10% 时通常只剩 2 行），
+   * 如果还像以前那样「轨道全满就挑最早空闲的硬塞」，同一条轨道上会同时压着好几条
+   * 弹幕互相追尾，看起来就是糊成一团。这里改成满载即丢弃，弹幕密度自然跟着显示
+   * 区域一起降下来。
+   *
+   * start 是这条弹幕真正开始移动的时间（可能比 now 稍晚，因为会提前 60ms 预生成），
+   * 占轨必须按 start 算，否则下一条会被提前放进来造成十几像素的追尾。
+   */
+  private pickLane(kind: 'scroll' | 'top' | 'bottom', start: number, width: number, duration: number): number {
     const lanes = this.laneCount()
-    const store = kind === 'scroll' ? this.scrollLanes : kind === 'top' ? this.topLanes : this.bottomLanes
-    // 滚动弹幕：等这条弹幕的尾巴完全进入画面后再放下一条，避免同轨重叠
-    const hold =
-      kind === 'scroll' ? (width / this.pxPerSec(duration)) * 1000 + 320 : duration
-    for (let i = 0; i < lanes; i += 1) {
-      if (now >= (store[i] || 0)) {
-        store[i] = now + hold
+    // 三种弹幕共用一张轨道表：显示区域被压小后行数本来就不多，
+    // 再各用各的表，顶部/底部弹幕就会和滚动弹幕叠在同一行上。
+    const store = this.flowLanes
+    while (store.length < lanes) {
+      store.push(0)
+      this.laneTail.push(0)
+    }
+    if (store.length > lanes) {
+      store.length = lanes
+      this.laneTail.length = lanes
+    }
+
+    // 滚动弹幕：等这条的尾巴完全进入画面后再放下一条，避免同轨追尾
+    const hold = kind === 'scroll' ? (width / this.pxPerSec(duration)) * 1000 + 320 : duration
+
+    // 搜索顺序：滚动弹幕轮转（从上一条的下一行开始），顶部从上往下、底部从下往上，
+    // 这样轨道稀疏时也不会全堆在同一行。
+    const order: number[] = []
+    if (kind === 'scroll') {
+      for (let k = 0; k < lanes; k += 1) order.push((this.flowCursor + k) % lanes)
+    } else if (kind === 'bottom') {
+      for (let i = lanes - 1; i >= 0; i -= 1) order.push(i)
+    } else {
+      for (let i = 0; i < lanes; i += 1) order.push(i)
+    }
+
+    for (const i of order) {
+      // 静态居中的顶部/底部弹幕占满整行，必须等同行的滚动弹幕彻底飘走（或已过静置期）才能放
+      const freeAt = kind === 'scroll' ? store[i] : Math.max(store[i], this.laneTail[i] || 0)
+      if (start >= freeAt) {
+        store[i] = start + hold
+        if (kind === 'scroll') {
+          // 1.15 是弹幕宽度造成的溢出余量：duration 时刻左边缘已到 -200，宽弹幕还要再飘一会儿
+          this.laneTail[i] = Math.max(this.laneTail[i] || 0, start + duration * 1.15)
+          this.flowCursor = (i + 1) % lanes
+        }
         return i
       }
     }
-    let best = 0
-    let bestFree = Infinity
-    for (let i = 0; i < lanes; i += 1) {
-      const t = store[i] || 0
-      if (t < bestFree) {
-        bestFree = t
-        best = i
-      }
-    }
-    store[best] = Math.max(bestFree, now) + hold
-    return best
+    return -1
   }
 
   private pxPerSec(duration: number) {
@@ -186,14 +236,13 @@ export class DanmakuEngine {
         continue
       }
       let x = a.x
-      let y = a.y
+      const y = a.y
       if (a.mode === 'scroll') {
         x = w - (elapsed / 1000) * this.pxPerSec(a.duration)
         if (x + a.width < 0) continue
       } else {
         if (elapsed > a.duration) continue
       }
-      if (a.mode === 'bottom') y = h - (a.y + size) - 8
       const color = `#${a.color.toString(16).padStart(6, '0')}`
       if (this.cfg.stroke) {
         ctx.lineWidth = Math.max(2, size / 8)
@@ -210,9 +259,27 @@ export class DanmakuEngine {
   }
 
   debug() {
+    const lanes = this.laneCount()
+    // 逐行统计在屏弹幕，用来判断有没有同轨追尾
+    const rows: Record<number, { text: string; left: number; right: number }[]> = {}
+    for (const a of this.active) {
+      const row = Math.round((a.y - 4) / this.lineHeight())
+      ;(rows[row] ||= []).push({ text: a.text, left: Math.round(a.x), right: Math.round(a.x + a.width) })
+    }
+    let overlaps = 0
+    for (const list of Object.values(rows)) {
+      list.sort((p, q) => p.left - q.left)
+      for (let i = 1; i < list.length; i += 1) {
+        if (list[i].left < list[i - 1].right) overlaps += 1
+      }
+    }
     return {
       items: this.items.length,
       active: this.active.length,
+      dropped: this.dropped,
+      lanes,
+      area: this.cfg.area,
+      overlaps,
       cursor: this.cursor,
       size: [this.canvas.width, this.canvas.height],
       sample: this.active.slice(0, 5).map((a) => ({ x: Math.round(a.x), y: Math.round(a.y), c: a.color, t: a.text })),
@@ -237,14 +304,20 @@ export class DanmakuEngine {
     const textWidth = ctx.measureText(item.text).width
     const lane = this.lineHeight()
     const duration = BASE_DURATION / Math.max(0.4, this.cfg.speed)
+    // 提前 60ms 预生成的弹幕，真正开始移动的时间是 item.time，占轨要按这个算
+    const start = Math.max(now, item.time)
 
     if (item.mode === 'scroll') {
-      const laneIdx = this.pickLane('scroll', now, textWidth, duration)
+      const laneIdx = this.pickLane('scroll', start, textWidth, duration)
+      if (laneIdx < 0) {
+        this.dropped += 1
+        return
+      }
       this.active.push({
         text: item.text,
         color: item.color,
         mode: 'scroll',
-        born: Math.max(now, item.time),
+        born: start,
         duration,
         y: laneIdx * lane + 4,
         width: textWidth,
@@ -252,14 +325,20 @@ export class DanmakuEngine {
       })
       return
     }
-    const idx = this.pickLane(item.mode, now, textWidth, 4200)
+    const idx = this.pickLane(item.mode, start, textWidth, 4200)
+    if (idx < 0) {
+      this.dropped += 1
+      return
+    }
     this.active.push({
       text: item.text,
       color: item.color,
       mode: item.mode,
-      born: Math.max(now, item.time),
+      born: start,
       duration: 4200,
-      y: item.mode === 'top' ? idx * lane + 4 : idx * lane + 4,
+      // 顶部与底部弹幕现在都落在显示区域内的行上（底部优先抢最靠下的行），
+      // 不再贴画面底边，这样显示区域调小后也不会和滚动弹幕压在同一行。
+      y: idx * lane + 4,
       width: textWidth,
       x: Math.max(0, (width - textWidth) / 2),
     })

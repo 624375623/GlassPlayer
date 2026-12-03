@@ -156,6 +156,9 @@ function meaningfulName(s: string): boolean {
   return String(s || '').replace(/[\d\s.第集话話期\-–—_（）()]/g, '').length >= 2
 }
 
+/** 来源标签不是片名：云盘视频的 subtitle 常常就是「夸克网盘」，拿它去搜只会搜出无关结果。 */
+const SOURCE_LABEL = /^(夸克网盘|夸克|百度网盘|阿里云盘|115\s*网盘|本地文件|本地视频|webdav|自建服务器)$/i
+
 /**
  * 目录内视频按集数自然排序：有集号按集号，没集号按名称（中文 + 数字自然序）。
  * 网盘返回的顺序常常是按上传时间，直接拿来当「下一集」会乱跳。
@@ -186,7 +189,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
   /** 已绑定的弹幕季（跨集复用，换集时直接按集号取，不再重新搜索） */
   const dmSeasonRef = useRef<{ match: DanmakuMatch; eps: DanmakuMatch[] } | null>(null)
   const panelIdle = useRef<number | null>(null)
-  const panelRef = useRef<'none' | 'speed' | 'danmaku' | 'subtitle' | 'episodes' | 'more' | 'dmset'>('none')
+  const panelRef = useRef<'none' | 'speed' | 'subtitle' | 'episodes' | 'more' | 'dmset'>('none')
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
@@ -200,7 +203,9 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
   const [speed, setSpeed] = useState(settings.defaultSpeed || 1)
   const [hideUI, setHideUI] = useState(false)
   const [centerTip, setCenterTip] = useState<string | null>(null)
-  const [panel, setPanel] = useState<'none' | 'speed' | 'danmaku' | 'subtitle' | 'episodes' | 'more' | 'dmset'>('none')
+  const [panel, setPanel] = useState<'none' | 'speed' | 'subtitle' | 'episodes' | 'more' | 'dmset'>('none')
+  /** 弹幕面板内的两个分页：搜索弹幕库 / 显示设置 */
+  const [dmTab, setDmTab] = useState<'search' | 'set'>('set')
   const [dmQuery, setDmQuery] = useState('')
   const [dmBusy, setDmBusy] = useState(false)
   const [dmMatches, setDmMatches] = useState<DanmakuMatch[]>([])
@@ -212,6 +217,16 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
   const [isFullscreen, setIsFullscreen] = useState(false)
   /** 窗口是否最大化，用于把「最大化」按钮切成「还原」 */
   const [winMax, setWinMax] = useState(false)
+
+  /**
+   * 改弹幕设置时顺手把弹幕打开。
+   * 开关关着的时候调字号 / 速度 / 透明度是看不到任何变化的，用户会以为设置没生效，
+   * 所以除了开关本身，面板里任何一项变动都顺手把弹幕点亮。
+   */
+  const patchDm = useCallback(
+    (patch: Partial<Settings>) => onPatch({ ...patch, danmakuEnabled: true }),
+    [onPatch]
+  )
 
   const reportKey = target.key
   // 目录列表在播放器里重新按集数排过，上一集 / 下一集也照这个顺序走
@@ -551,6 +566,8 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
         const items: DanmakuItem[] = res.items || []
         engineRef.current?.setItems(items)
         setDmLoaded({ title: `${match.title}${match.subtitle ? ' · ' + match.subtitle : ''}`, count: items.length, id: match.id })
+        // 手动搜到 / 选中了弹幕，说明用户想看：开关关着就顺手打开，免得「加载了却什么都没出现」
+        if (!silent && items.length && !settings.danmakuEnabled) onPatch({ danmakuEnabled: true })
         // 记住这部片用的哪一集弹幕，下次打开直接还原
         api
           .saveVideoPref(target.key, {
@@ -567,7 +584,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
         setDmBusy(false)
       }
     },
-    [settings.danmakuSource, settings.danmakuServerUrl, settings.danmakuLimit, target.key, toast]
+    [settings.danmakuSource, settings.danmakuServerUrl, settings.danmakuLimit, settings.danmakuEnabled, target.key, toast, onPatch]
   )
 
   /**
@@ -577,12 +594,14 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
    */
   const resolveKeyword = useCallback(async () => {
     let cleaned = await api.cleanTitle(target.title)
+    if (SOURCE_LABEL.test(cleaned.trim())) cleaned = ''
     if (!meaningfulName(cleaned)) {
       const dirRaw = String(target.subtitle || '').split(/[\\/]/).filter(Boolean).pop() || ''
-      const dirName = dirRaw ? await api.cleanTitle(dirRaw).catch(() => '') : ''
+      const dirName = dirRaw && !SOURCE_LABEL.test(dirRaw.trim()) ? await api.cleanTitle(dirRaw).catch(() => '') : ''
       if (meaningfulName(dirName)) cleaned = dirName
     }
-    return cleaned
+    // 只剩集号 / 数字就别预填了，让用户自己输片名
+    return meaningfulName(cleaned) ? cleaned : ''
   }, [target.title, target.subtitle])
 
   const autoDanmaku = useCallback(async () => {
@@ -592,9 +611,9 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
     try {
       let cleaned = await resolveKeyword()
       setDmQuery(cleaned)
-      if (/^\d+$/.test(cleaned)) {
+      if (!cleaned.trim() || /^\d+$/.test(cleaned)) {
         // 连文件夹名都拿不到剧名，就别瞎配了
-        toast('文件名里没有剧名，请在弹幕库里输入剧名搜索')
+        toast('文件名里没有剧名，请在弹幕设置里搜一下片名')
         return
       }
       const wanted = episodeIndex(target.title)
@@ -642,13 +661,13 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
         if (sameSeason) best = sameSeason
         else if (seasonWanted > 1) {
           // 宁可留空也不把第一季的弹幕套到第四季上
-          toast(`没找到《${cleaned}》第 ${seasonWanted} 季的弹幕，请在弹幕库里手动选`)
+          toast(`没找到《${cleaned}》第 ${seasonWanted} 季的弹幕，请在弹幕设置里手动选`)
           return
         }
       }
       if (scoreOfTitle(best) < 60) {
         // 只有「弹速狂飙」「舞台剧采访篇」这种擦边结果时宁可不配，也别把弹幕配到预告片
-        toast(`没找到《${cleaned}》的正片弹幕，可在弹幕库里手动选择`)
+        toast(`没找到《${cleaned}》的正片弹幕，可在弹幕面板里手动选择`)
         return
       }
       // B 站番剧与腾讯（cid|vid）都是「整季」，要先展开集数
@@ -683,7 +702,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
           return
         }
         // 集号对不上（分季、集数超范围）就别硬塞第 1 集，容易和画面完全错位
-        toast(`${best.title} 共 ${eps.length} 集，没找到第 ${wanted} 集，请在弹幕库里手动选`)
+        toast(`${best.title} 共 ${eps.length} 集，没找到第 ${wanted} 集，请在弹幕设置里手动选`)
       } else {
         await loadDanmaku(best, true)
       }
@@ -1018,16 +1037,39 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
     setTime(v.currentTime * 1000)
   }
 
-  const openDanmakuPanel = async () => {
-    setPanel('danmaku')
-    if (dmMatches.length) return
-    if (!dmQuery) {
+  /**
+   * 弹幕面板只有一个入口，内部用「搜索 / 设置」两个分页区分。
+   * 再次点同一个分页会收起面板（和底栏其它按钮的交互一致）。
+   */
+  const openDm = async (tab: 'search' | 'set') => {
+    if (panel === 'dmset' && dmTab === tab) {
+      setPanel('none')
+      return
+    }
+    setDmTab(tab)
+    setPanel('dmset')
+    if (tab === 'search' && !dmMatches.length && !dmQuery) {
       setDmQuery(await resolveKeyword())
     }
   }
 
+  const switchDmTab = (tab: 'search' | 'set') => {
+    if (dmTab === tab) return
+    setDmTab(tab)
+    // 点击不产生 mousemove，手动续一次无操作计时，免得切页后立刻被收起
+    armPanelIdleRef.current()
+    if (tab === 'search' && !dmMatches.length && !dmQuery) {
+      resolveKeyword().then((kw) => kw && setDmQuery(kw)).catch(() => {})
+    }
+  }
+
   const searchDanmaku = async () => {
-    const kw = dmQuery.trim() || (await api.cleanTitle(target.title))
+    const kw = dmQuery.trim() || (await resolveKeyword())
+    if (!kw) {
+      toast('先输入片名再搜索')
+      return
+    }
+    if (!dmQuery.trim()) setDmQuery(kw)
     setDmBusy(true)
     setDmEpisodes([])
     try {
@@ -1179,7 +1221,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
         <button className="pbtn" onClick={() => setPanel(panel === 'episodes' ? 'none' : 'episodes')} title="目录选集 (L)">
           <Icon name="list" />
         </button>
-        <button className="pbtn" onClick={openDanmakuPanel} title="弹幕库">
+        <button className="pbtn" onClick={() => openDm('search')} title="搜索弹幕">
           <Icon name="compass" />
         </button>
         <button className="pbtn" onClick={() => setPanel(panel === 'subtitle' ? 'none' : 'subtitle')} title="字幕">
@@ -1249,7 +1291,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
           </button>
           <button
             className="pbtn"
-            onClick={() => setPanel(panel === 'dmset' ? 'none' : 'dmset')}
+            onClick={() => openDm('set')}
             title="弹幕设置"
           >
             <Icon name="sparkles" size={19} />
@@ -1320,11 +1362,8 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
       {panel === 'more' && (
         <div className="pmenu" style={{ right: 18, bottom: 84, minWidth: 200 }}>
           <div className="mtitle">弹幕</div>
-          <button onClick={() => setPanel('dmset')}>
-            <Icon name="sparkles" size={15} /> 弹幕设置（透明度 / 字号 / 速度）
-          </button>
-          <button onClick={() => setPanel('danmaku')}>
-            <Icon name="compass" size={15} /> 搜索 / 更换弹幕库
+          <button onClick={() => openDm('set')}>
+            <Icon name="sparkles" size={15} /> 弹幕设置（搜索 / 显示）
           </button>
           <div className="mtitle">字幕</div>
           <button onClick={pickSubtitle}>
@@ -1399,23 +1438,39 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
       )}
 
       {panel === 'dmset' && (
-        <div className="ppanel dm-panel" style={{ width: 320 }}>
+        <div className="ppanel dm-panel" style={{ width: 340 }}>
           <div className="ph">
-            <h3>弹幕设置</h3>
+            <h3>弹幕</h3>
+            <div className="dm-tabs">
+              {([
+                ['search', '搜索'],
+                ['set', '设置'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  className={`dm-tab ${dmTab === id ? 'on' : ''}`}
+                  onClick={() => switchDmTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button className="pbtn" onClick={() => setPanel('none')}>
               <Icon name="close" size={16} />
             </button>
           </div>
+          {dmTab === 'set' && (
           <div className="pb">
             <BiliSlider
               label="显示区域"
-              min={0.3}
+              min={0.1}
               max={1}
-              step={0.02}
-              value={settings.danmakuArea}
-              display={`${Math.round(settings.danmakuArea * 100)}%`}
-              onChange={(v) => onPatch({ danmakuArea: v })}
+              step={0.1}
+              value={Math.round(settings.danmakuArea * 10) / 10}
+              display={`${Math.round(settings.danmakuArea * 10) * 10}%`}
+              onChange={(v) => patchDm({ danmakuArea: Math.round(v * 10) / 10 })}
             />
+            <div className="dm-hint">区域越小，可用的行越少，同时在屏的弹幕会自动减少，不会叠在一起</div>
             <BiliSlider
               label="不透明度"
               min={0.1}
@@ -1423,7 +1478,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
               step={0.01}
               value={settings.danmakuOpacity}
               display={`${Math.round(settings.danmakuOpacity * 100)}%`}
-              onChange={(v) => onPatch({ danmakuOpacity: v })}
+              onChange={(v) => patchDm({ danmakuOpacity: v })}
             />
             <BiliSlider
               label="弹幕字号"
@@ -1432,7 +1487,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
               step={0.05}
               value={settings.danmakuScale}
               display={`${Math.round(settings.danmakuScale * 100)}%`}
-              onChange={(v) => onPatch({ danmakuScale: v })}
+              onChange={(v) => patchDm({ danmakuScale: v })}
             />
             <BiliSlider
               label="弹幕速度"
@@ -1441,7 +1496,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
               step={0.05}
               value={settings.danmakuSpeed}
               display={speedWord(settings.danmakuSpeed)}
-              onChange={(v) => onPatch({ danmakuSpeed: v })}
+              onChange={(v) => patchDm({ danmakuSpeed: v })}
             />
 
             <div className="dm-sep" />
@@ -1455,7 +1510,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
                 <button
                   key={key}
                   className={`dm-chip ${settings[key] ? 'on' : ''}`}
-                  onClick={() => onPatch({ [key]: !settings[key] } as any)}
+                  onClick={() => patchDm({ [key]: !settings[key] } as any)}
                 >
                   {label}
                 </button>
@@ -1468,7 +1523,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
               step={100}
               value={settings.danmakuOffsetMs}
               display={`${settings.danmakuOffsetMs > 0 ? '+' : ''}${(settings.danmakuOffsetMs / 1000).toFixed(1)}s`}
-              onChange={(v) => onPatch({ danmakuOffsetMs: v })}
+              onChange={(v) => patchDm({ danmakuOffsetMs: v })}
             />
             <div className="dm-row">
               <span className="dm-row-label">弹幕开关</span>
@@ -1482,17 +1537,10 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
             </div>
             <div className="dm-note">面板 4 秒不动自动收起；弹幕会跟着上一集 / 下一集切换。</div>
           </div>
-        </div>
-      )}
+          )}
 
-      {panel === 'danmaku' && (
-        <div className="ppanel">
-          <div className="ph">
-            <h3>弹幕库</h3>
-            <button className="pbtn" onClick={() => setPanel('none')}>
-              <Icon name="close" size={16} />
-            </button>
-          </div>
+          {dmTab === 'search' && (
+          <>
           <div style={{ padding: '10px 16px 0', display: 'flex', gap: 8 }}>
             <div className="pfield" style={{ flex: 1 }}>
               <Icon name="search" size={15} />
@@ -1519,7 +1567,7 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
                 style={{ width: 'auto', padding: '0 12px', fontSize: 12 }}
                 onClick={() => {
                   if (settings.danmakuSource === value) return
-                  onPatch({ danmakuSource: value })
+                  patchDm({ danmakuSource: value })
                   setDmMatches([])
                   setDmEpisodes([])
                 }}
@@ -1616,6 +1664,8 @@ export function Player({ target, queue, settings, onPatch, onExit, onSaveMeta, o
               {settings.danmakuSource === 'bili' ? 'B 站' : settings.danmakuSource === 'tencent' ? '腾讯视频' : '自建服务器'}
             </span>
           </div>
+          </>
+          )}
         </div>
       )}
 

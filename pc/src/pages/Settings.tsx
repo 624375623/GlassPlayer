@@ -136,6 +136,22 @@ export function SettingsPage() {
             </div>
             <div className="form-row">
               <div className="label">
+                <b>启动界面</b>
+                <span>打开程序时默认停在哪个页面</span>
+              </div>
+              <Segmented
+                value={s.startTab || 'library'}
+                options={[
+                  { value: 'library', label: '全部' },
+                  { value: 'cloud', label: '网盘' },
+                  { value: 'resource', label: '资源' },
+                  { value: 'history', label: '记录' },
+                ]}
+                onChange={(v) => patch({ startTab: v as any })}
+              />
+            </div>
+            <div className="form-row">
+              <div className="label">
                 <b>本地库布局</b>
                 <span>网格更像海报墙，列表更适合看文件信息</span>
               </div>
@@ -325,7 +341,7 @@ export function SettingsPage() {
             <h3>关于</h3>
             <div className="form-row">
               <div className="label">
-                <b>GlassPlayer PC 1.0.7</b>
+                <b>GlassPlayer PC 1.0.8</b>
                 <span>基于手机版 GlassPlayer 3.9.40 的接口与功能重写：夸克网盘扫码登录、五个资源站搜索、转存、弹幕、字幕、断点续播。</span>
               </div>
             </div>

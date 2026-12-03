@@ -45,6 +45,8 @@ export type PlayTarget = {
 
 export type Settings = {
   theme: 'light' | 'dark'
+  /** 启动时默认打开的页面 */
+  startTab: 'library' | 'cloud' | 'resource' | 'history'
   defaultSpeed: number
   volume: number
   muted: boolean

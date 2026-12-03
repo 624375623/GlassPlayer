@@ -11,6 +11,8 @@ import { HistoryPage } from './pages/History'
 import { SettingsPage } from './pages/Settings'
 import { Player } from './player/Player'
 
+const TAB_IDS = ['library', 'cloud', 'resource', 'history', 'settings'] as const
+
 const NAV: { id: Tab; label: string; icon: string }[] = [
   { id: 'library', label: '全部', icon: 'layers' },
   { id: 'cloud', label: '网盘', icon: 'cloud' },
@@ -22,10 +24,10 @@ const NAV: { id: Tab; label: string; icon: string }[] = [
 function Shell() {
   const toast = useToast()
   const [snap, setSnap] = useState<Snapshot | null>(null)
-  const [tab, setTab] = useState<Tab>(() => {
-    const h = window.location.hash.replace('#', '')
-    return ['library', 'cloud', 'resource', 'history', 'settings'].includes(h) ? (h as Tab) : 'library'
-  })
+  // URL hash 优先（截图冒烟测试靠它跳页），其次用设置里的「启动界面」
+  const hashTab = window.location.hash.replace('#', '')
+  const hasHash = (TAB_IDS as readonly string[]).includes(hashTab)
+  const [tab, setTab] = useState<Tab>(() => (hasHash ? (hashTab as Tab) : 'library'))
   const [player, setPlayer] = useState<{ target: PlayTarget; queue: PlayTarget[] } | null>(null)
   const [version, setVersion] = useState('')
   const [isMax, setIsMax] = useState(false)
@@ -40,6 +42,11 @@ function Shell() {
       const [s, info] = await Promise.all([api.snapshot(), api.info()])
       setSnap(s)
       setVersion(`${info.version} · Electron ${info.electron}`)
+      // 没有 hash 时按「启动界面」设置决定首屏
+      const want = s.settings.startTab
+      if (!hasHash && want && want !== 'settings' && (TAB_IDS as readonly string[]).includes(want)) {
+        setTab(want as Tab)
+      }
     })().catch((e) => toast(e.message || '初始化失败', 'error'))
   }, [toast])
 
