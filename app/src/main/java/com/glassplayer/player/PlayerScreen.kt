@@ -1621,8 +1621,14 @@ fun PlayerScreen(
                     danmakuBusy = false
                     return@launch
                 } else {
-                    // 取不到集数列表时退回单集，避免整条链路失败
-                    target = DanmakuMatch(TencentDanmakuSource.SOURCE, vid, match.title, "单集")
+                    // 取不到集数列表时退回单集，避免整条链路失败；
+                    // 裸封面入口（vid 为空）用 episodes 里定位到的那一集
+                    target = DanmakuMatch(
+                        TencentDanmakuSource.SOURCE,
+                        vid.ifBlank { episodes.firstOrNull()?.id.orEmpty() },
+                        match.title,
+                        "单集",
+                    )
                 }
             }
             runCatching {

@@ -23,6 +23,9 @@ object TencentDanmakuSource {
     const val SOURCE = "tencent"
     private const val REFERER = "https://v.qq.com/"
     private val coverLink = Regex("https?://v\\.qq\\.com/x/cover/([a-z0-9]+)/([a-z0-9]+)\\.html")
+    // 裸封面：/x/cover/{cid}.html 不带集 vid。必应对老剧常给出「剧名_01_…」这种单集页，
+    // 但新剧（如 尚公主）往往只收录裸封面页 —— 只认带 vid 的链接就会整批丢掉这类剧
+    private val coverOnlyLink = Regex("https?://v\\.qq\\.com/x/cover/([a-z0-9]+)\\.html")
     private val itemTag = Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL)
     private val titleTag = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
     private val linkTag = Regex("<link>(.*?)</link>", RegexOption.DOT_MATCHES_ALL)
@@ -53,6 +56,13 @@ object TencentDanmakuSource {
         if (direct != null) {
             return listOf(
                 DanmakuMatch(SOURCE, "${direct.groupValues[1]}|${direct.groupValues[2]}", "腾讯视频", "点开选择集数"),
+            )
+        }
+        // 直接粘贴裸封面链接（不带 vid）也接受，点开后会先定位任意一集再展开整季
+        val directCover = coverOnlyLink.find(keyword)
+        if (directCover != null) {
+            return listOf(
+                DanmakuMatch(SOURCE, "${directCover.groupValues[1]}|", "腾讯视频", "点开选择集数"),
             )
         }
         val variants = queryVariants(keyword)
@@ -110,9 +120,18 @@ object TencentDanmakuSource {
         val seen = HashSet<String>()
         itemTag.findAll(rss).forEach { item ->
             val link = linkTag.find(item.groupValues[1])?.groupValues?.get(1) ?: return@forEach
-            val hit = coverLink.find(link) ?: return@forEach
-            val cid = hit.groupValues[1]
-            val vid = hit.groupValues[2]
+            val cid: String
+            val vid: String
+            val episodeHit = coverLink.find(link)
+            if (episodeHit != null) {
+                cid = episodeHit.groupValues[1]
+                vid = episodeHit.groupValues[2]
+            } else {
+                // 裸封面页（新剧常见）：没有集 vid 也收进来，点开时再从封面页定位一集
+                val coverHit = coverOnlyLink.find(link) ?: return@forEach
+                cid = coverHit.groupValues[1]
+                vid = ""
+            }
             if (!seen.add(cid)) return@forEach
             val rawTitle = titleTag.find(item.groupValues[1])?.groupValues?.get(1) ?: ""
             out.add(
@@ -160,12 +179,33 @@ object TencentDanmakuSource {
 
     /** 用封面下任意一集的页面，取出整季所有集的 vid；再用 getinfo 的标题剔掉预告/花絮，按集号排序。 */
     suspend fun episodes(cid: String, vid: String, onProgress: (String) -> Unit = {}): List<DanmakuMatch> {
-        val html = DanmakuNet.get("https://m.v.qq.com/play.html?cid=$cid&vid=$vid")
+        // 裸封面进来的 id 是 cid|（vid 为空）：先从封面页摸出任意一集的 vid，再走播放页展开整季
+        var startVid = vid
+        if (startVid.isBlank()) {
+            onProgress("定位剧集页…")
+            val cover = runCatching {
+                DanmakuNet.get("https://v.qq.com/x/cover/$cid.html", "https://v.qq.com/", desktop = true)
+            }.getOrDefault("")
+            startVid = Regex("\"vid\"\\s*:\\s*\"([a-z0-9]{9,14})\"").find(cover)?.groupValues?.get(1)
+                ?: Regex("data-vid=\"([a-z0-9]{9,14})\"").find(cover)?.groupValues?.get(1)
+                ?: Regex("x/cover/$cid/([a-z0-9]{9,14})\\.html").find(cover)?.groupValues?.get(1)
+                ?: ""
+        }
+        if (startVid.isBlank()) return emptyList()
+        val html = DanmakuNet.get("https://m.v.qq.com/play.html?cid=$cid&vid=$startVid")
         val ids = videoIds.find(html)?.groupValues?.get(1)
             ?.let { quoted.findAll(it).map { m -> m.groupValues[1] }.toList() }
             ?.distinct()
             ?: emptyList()
-        if (ids.size <= 1) return emptyList()
+        if (ids.size <= 1) {
+            // 整季列表没展开时退回刚定位到的那一集，保证裸封面入口至少有弹幕可抓；
+            // 正常带 vid 进来的维持原行为（空列表，外层退单集）
+            return if (vid.isBlank()) {
+                listOf(DanmakuMatch(SOURCE, startVid, "腾讯视频", "单集"))
+            } else {
+                emptyList()
+            }
+        }
 
         val metas = ArrayList<EpisodeMeta>(ids.size)
         ids.chunked(EPISODE_PARALLEL).forEach { chunk ->

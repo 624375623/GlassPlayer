@@ -105,6 +105,7 @@ private fun pressScale(
     return scale
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GlassPill(
     text: String,
@@ -113,6 +114,7 @@ fun GlassPill(
     selected: Boolean = false,
     danger: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = GlasmioTheme.colors
     val bg = if (selected) colors.accent else colors.elevatedBackground
@@ -123,6 +125,16 @@ fun GlassPill(
     }
     val interaction = remember { MutableInteractionSource() }
     val scale = pressScale(interaction)
+    val tapModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
+    }
     Row(
         modifier = modifier
             .graphicsLayer {
@@ -132,7 +144,7 @@ fun GlassPill(
             .height(32.dp)
             .clip(RoundedCornerShape(50))
             .background(bg)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .then(tapModifier)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

@@ -94,13 +94,18 @@ fun ResourcePane(
     var checkingMore by remember { mutableStateOf(false) }
     var searchGeneration by remember { mutableIntStateOf(0) }
     var preview by remember { mutableStateOf<ResourceLink?>(null) }
+    // 内嵌原始模式：不跑接口，直接把对方站点装进 WebView 里自己搜
+    var nativeMode by remember { mutableStateOf(settings.resourceNativeMode) }
+    var webSource by remember { mutableStateOf<ResourceSource?>(null) }
     // 收藏的「文件夹盘」：只存链接，目录内容每次打开实时读
     var folders by remember { mutableStateOf(settings.quarkFolders()) }
     var folderPreview by remember { mutableStateOf<QuarkFolder?>(null) }
     var showAddFolder by remember { mutableStateOf(false) }
 
-    LaunchedEffect(preview, folderPreview, showAddFolder) {
-        onSheetVisibleChange(preview != null || folderPreview != null || showAddFolder)
+    LaunchedEffect(preview, folderPreview, showAddFolder, webSource) {
+        onSheetVisibleChange(
+            preview != null || folderPreview != null || showAddFolder || webSource != null,
+        )
     }
 
     fun statusOf(link: ResourceLink): String =
@@ -108,6 +113,12 @@ fun ResourcePane(
 
     fun search() {
         val keyword = query.trim()
+        // 内嵌模式不跑接口：直接把这个来源的原站开进内置浏览器
+        if (nativeMode) {
+            focusManager.clearFocus()
+            webSource = ResourceSource.entries[sourceIndex]
+            return
+        }
         if (keyword.isBlank() || loading) return
         focusManager.clearFocus()
         val selected = listOf(ResourceSource.entries[sourceIndex])
@@ -153,10 +164,9 @@ fun ResourcePane(
                     )
                 }
             }
-            // 同一来源内同名资源只保留最新一条；不同来源的同名结果保留，方便对比。
-            val latest = merged.values
-                .sortedByDescending { it.datetime }
-                .distinctBy { it.note.trim().lowercase() + "|" + it.site + "|" + it.source }
+            // 同标题不同链接的全部保留（同一部剧不同集数/清晰度标题经常一样，
+            // 之前按标题去重会砍掉大半结果）；链接级去重靠上面的 merged 即可。
+            val latest = merged.values.sortedByDescending { it.datetime }
             total = latest.size
             raw = latest
             statuses = emptyMap()
@@ -233,6 +243,19 @@ fun ResourcePane(
                 selected = true,
                 onClick = { search() },
             )
+            GlassPill(
+                text = if (nativeMode) "内嵌" else "直连",
+                selected = nativeMode,
+                onClick = {
+                    nativeMode = !nativeMode
+                    settings.resourceNativeMode = nativeMode
+                    message = if (nativeMode) {
+                        "内嵌模式：点来源在原站里搜，进到夸克分享页后点「解析此页」"
+                    } else {
+                        "直连模式：点搜索直接跑各站接口"
+                    }
+                },
+            )
         }
 
         Row(
@@ -250,6 +273,18 @@ fun ResourcePane(
                     onClick = {
                         focusManager.clearFocus()
                         selectedSource = index
+                        // 内嵌模式下点来源等于「用这个站的原站去搜」
+                        if (nativeMode) webSource = source
+                    },
+                    // 长按来源名直接打开原站，方便去网页端看详情
+                    onLongClick = {
+                        focusManager.clearFocus()
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(source.home))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
                     },
                 )
             }
@@ -310,6 +345,19 @@ fun ResourcePane(
                 }
             }
         }
+    }
+
+    webSource?.let { source ->
+        NativeSourceSheet(
+            source = source,
+            initialUrl = nativeEntryUrl(source, query),
+            onDismiss = { webSource = null },
+            onResolve = { link ->
+                webSource = null
+                // 直接复用原有的分享预览 + 转存流程
+                preview = link
+            },
+        )
     }
 
     preview?.let { link ->
@@ -840,11 +888,32 @@ private fun ResourceCard(link: ResourceLink, status: String, onClick: () -> Unit
     }
 }
 
+/**
+ * 内嵌模式的入口地址：知道搜索路径的站直接带上关键词，
+ * 其余站点回首页，让用户自己在网页里搜。
+ */
+private fun nativeEntryUrl(source: ResourceSource, keyword: String): String {
+    val kw = keyword.trim()
+    if (kw.isEmpty()) return source.home
+    val enc = Uri.encode(kw)
+    return when (source) {
+        ResourceSource.ZHONGCHUANG -> "https://www.zhongchuangwl.com/s/$enc/"
+        ResourceSource.QUANPAN -> "https://quanpan.xyz/?q=$enc"
+        ResourceSource.PSOU -> "https://www.psou.cc/s/$enc.html"
+        else -> source.home
+    }
+}
+
 private fun sourceChipLabel(source: ResourceSource): String = when (source) {
     ResourceSource.GUGESO -> "谷哥"
     ResourceSource.KKSO -> "KK"
     ResourceSource.PANPANSOU -> "盘盘"
     ResourceSource.PANSOUDE -> "Pansou"
+    ResourceSource.ZHONGCHUANG -> "中创"
+    ResourceSource.PANPANSOU_CN -> "盘CN"
+    ResourceSource.QUANPAN -> "全盘"
+    ResourceSource.GETHING -> "Geth"
+    ResourceSource.PSOU -> "Psou"
     else -> source.label
 }
 
@@ -866,6 +935,11 @@ private fun siteColor(site: String): Color = when {
     site.contains("KK") -> Color(0xFFE08A2E)
     site.contains("盘盘") -> Color(0xFF8E6BD8)
     site.contains("Pansou") -> Color(0xFFD95C8A)
+    site.contains("中创") -> Color(0xFF1F9CD6)
+    site.contains("盘盘搜CN") -> Color(0xFFB0578F)
+    site.contains("全盘") -> Color(0xFF17876B)
+    site.contains("Gething") -> Color(0xFF7A5AD9)
+    site.contains("Psou") -> Color(0xFFE0603F)
     else -> Color(0xFF4C8DFF)
 }
 

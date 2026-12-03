@@ -331,6 +331,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("resource_last_query", "").orEmpty()
         set(value) = prefs.edit().putString("resource_last_query", value).apply()
 
+    /** 资源搜索模式：false = 直接跑接口（默认），true = 内嵌原站，自己在网页里搜完再解析。 */
+    var resourceNativeMode: Boolean
+        get() = prefs.getBoolean("resource_native_mode", false)
+        set(value) = prefs.edit().putBoolean("resource_native_mode", value).apply()
+
     var danmakuLastQuery: String
         get() = prefs.getString("danmaku_last_query", "") ?: ""
         set(value) = prefs.edit().putString("danmaku_last_query", value).apply()
