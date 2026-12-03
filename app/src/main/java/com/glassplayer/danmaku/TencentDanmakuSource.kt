@@ -13,6 +13,7 @@ import org.json.JSONObject
  * 链路（实测可用）：
  * 1) 关键词 → 必应站内 RSS（site:v.qq.com）拿到剧集封面下某一集的播放页链接，链接里带 cid + vid；
  * 2) `m.v.qq.com/play.html?cid={cid}&vid={vid}` 页面里带 `"video_ids":[...]`，即整季所有集的 vid；
+ *    vid 缺失或已失效时，去掉 vid 参数按 cid 请求同样返回整季列表（新剧裸封面/审核中 vid 的兜底）；
  * 3) `dm.video.qq.com/barrage/base/{vid}` 返回分段索引（每 30 秒一段，一集约 90 段）；
  * 4) `dm.video.qq.com/barrage/segment/{vid}/{段名}` 返回该段弹幕 JSON（barrage_list）。
  *
@@ -58,7 +59,7 @@ object TencentDanmakuSource {
                 DanmakuMatch(SOURCE, "${direct.groupValues[1]}|${direct.groupValues[2]}", "腾讯视频", "点开选择集数"),
             )
         }
-        // 直接粘贴裸封面链接（不带 vid）也接受，点开后会先定位任意一集再展开整季
+        // 直接粘贴裸封面链接（不带 vid）也接受，点开后按 cid 展开整季再选集
         val directCover = coverOnlyLink.find(keyword)
         if (directCover != null) {
             return listOf(
@@ -177,34 +178,19 @@ object TencentDanmakuSource {
         return hit.toFloat() / b.length
     }
 
-    /** 用封面下任意一集的页面，取出整季所有集的 vid；再用 getinfo 的标题剔掉预告/花絮，按集号排序。 */
+    /** 用播放页取出整季所有集的 vid；再用 getinfo 的标题剔掉预告/花絮，按集号排序。 */
     suspend fun episodes(cid: String, vid: String, onProgress: (String) -> Unit = {}): List<DanmakuMatch> {
-        // 裸封面进来的 id 是 cid|（vid 为空）：先从封面页摸出任意一集的 vid，再走播放页展开整季
-        var startVid = vid
-        if (startVid.isBlank()) {
-            onProgress("定位剧集页…")
-            val cover = runCatching {
-                DanmakuNet.get("https://v.qq.com/x/cover/$cid.html", "https://v.qq.com/", desktop = true)
-            }.getOrDefault("")
-            startVid = Regex("\"vid\"\\s*:\\s*\"([a-z0-9]{9,14})\"").find(cover)?.groupValues?.get(1)
-                ?: Regex("data-vid=\"([a-z0-9]{9,14})\"").find(cover)?.groupValues?.get(1)
-                ?: Regex("x/cover/$cid/([a-z0-9]{9,14})\\.html").find(cover)?.groupValues?.get(1)
-                ?: ""
-        }
-        if (startVid.isBlank()) return emptyList()
-        val html = DanmakuNet.get("https://m.v.qq.com/play.html?cid=$cid&vid=$startVid")
-        val ids = videoIds.find(html)?.groupValues?.get(1)
-            ?.let { quoted.findAll(it).map { m -> m.groupValues[1] }.toList() }
-            ?.distinct()
-            ?: emptyList()
+        var ids = parseSeasonIds(if (vid.isNotBlank()) "https://m.v.qq.com/play.html?cid=$cid&vid=$vid" else "")
         if (ids.size <= 1) {
-            // 整季列表没展开时退回刚定位到的那一集，保证裸封面入口至少有弹幕可抓；
-            // 正常带 vid 进来的维持原行为（空列表，外层退单集）
-            return if (vid.isBlank()) {
-                listOf(DanmakuMatch(SOURCE, startVid, "腾讯视频", "单集"))
-            } else {
-                emptyList()
-            }
+            // 带 vid 的播放页只展开 0/1 条时（裸封面入口，或搜索页摸到的 vid 已失效——
+            // 如 尚公主 封面页嵌的 vid 处于审核中，带 vid 请求整页空白），
+            // 去掉 vid 参数再请求：m.play 按 cid 仍会返回整季 video_ids（新老剧均实测有效）
+            onProgress("按封面展开整季…")
+            ids = parseSeasonIds("https://m.v.qq.com/play.html?cid=$cid")
+        }
+        if (ids.size <= 1) {
+            // 整季只有一条（电影/短片）：返回给外层当单集；为 0 则维持原状（外层退搜索到的 vid）
+            return if (ids.size == 1) listOf(DanmakuMatch(SOURCE, ids.first(), "腾讯视频", "单集")) else emptyList()
         }
 
         val metas = ArrayList<EpisodeMeta>(ids.size)
@@ -240,6 +226,16 @@ object TencentDanmakuSource {
     }
 
     private data class EpisodeMeta(val vid: String, val title: String, val durationSec: Double)
+
+    /** 拉播放页并解析整季 video_ids；url 为空或请求失败都返回空列表，交由上层兜底。 */
+    private suspend fun parseSeasonIds(url: String?): List<String> {
+        if (url.isNullOrBlank()) return emptyList()
+        val html = runCatching { DanmakuNet.get(url) }.getOrDefault("")
+        return videoIds.find(html)?.groupValues?.get(1)
+            ?.let { quoted.findAll(it).map { m -> m.groupValues[1] }.toList() }
+            ?.distinct()
+            ?: emptyList()
+    }
 
     private suspend fun fetchMeta(vid: String): EpisodeMeta? {
         val body = DanmakuNet.get(

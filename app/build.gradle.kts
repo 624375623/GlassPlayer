@@ -16,8 +16,8 @@ android {
         applicationId = if (android9Build) "com.glassplayer.android9" else "com.glassplayer"
         minSdk = if (android9Build) 28 else 33
         targetSdk = 37
-        versionCode = 135
-        versionName = if (android9Build) "1.4.59-android9" else "1.4.59"
+        versionCode = 136
+        versionName = if (android9Build) "1.4.60-android9" else "1.4.60"
         manifestPlaceholders["appName"] = "GlassPlayer"
     }
 
