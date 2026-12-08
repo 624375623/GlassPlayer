@@ -575,11 +575,12 @@ private fun SharePreviewSheet(
                                                 }
                                                 names
                                             }.getOrDefault(emptySet())
-                                            val videos = QuarkFolderSync.collectVideos(quark, liveFolder)
+                                            val collected = QuarkFolderSync.collectVideos(quark, liveFolder)
                                             QuarkFolderSync.saveMissing(
                                                 api = quark,
                                                 folder = liveFolder,
-                                                videos = videos,
+                                                videos = collected.videos,
+                                                session = collected.session,
                                                 existingNames = existing,
                                                 onBatchSaved = { keys ->
                                                     liveFolder = liveFolder.copy(

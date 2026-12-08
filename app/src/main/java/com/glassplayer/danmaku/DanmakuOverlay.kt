@@ -35,6 +35,7 @@ private class OverlayCache {
     var laneCount = 0
     var fixedLanes = 0
     var scrollDuration = 0f
+    var density = -1f
 }
 
 private const val FIXED_DURATION_MS = 4_000L
@@ -58,6 +59,7 @@ fun DanmakuOverlay(
     speedFactor: Float,
     areaFraction: Float,
     playbackSpeed: Float = 1f,
+    density: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
@@ -109,13 +111,15 @@ fun DanmakuOverlay(
         val laneCount = max(1, (areaHeight / laneHeight).toInt())
         val fixedLanes = minOf(MAX_FIXED_LANES, laneCount)
         val scrollDuration = SCROLL_DURATION_MS / speedFactor.coerceIn(0.5f, 2f)
+        val densityCoerced = density.coerceIn(0.2f, 1f)
 
         if (cache.items !== items ||
             cache.width != size.width ||
             cache.height != size.height ||
             cache.textSize != textSizePx ||
             cache.laneCount != laneCount ||
-            cache.scrollDuration != scrollDuration
+            cache.scrollDuration != scrollDuration ||
+            cache.density != densityCoerced
         ) {
             cache.items = items
             cache.width = size.width
@@ -125,6 +129,7 @@ fun DanmakuOverlay(
             cache.laneCount = laneCount
             cache.fixedLanes = fixedLanes
             cache.scrollDuration = scrollDuration
+            cache.density = densityCoerced
             // 只在真正要画的时候量文字宽度：一集上万条弹幕时，全量 measureText 会造成首帧卡顿
             cache.widthOf = FloatArray(items.size) { -1f }
             cache.laneOf = IntArray(items.size)
@@ -137,11 +142,21 @@ fun DanmakuOverlay(
                 return -1
             }
 
+            val keepThreshold = (densityCoerced * 1000f).toInt()
             // 三种模式各用各的轨道池：滚动占满整个显示区，顶部/底部分别只有 3 行
             val scrollFree = FloatArray(laneCount) { -1e18f }
             val topFree = FloatArray(fixedLanes) { -1e18f }
             val bottomFree = FloatArray(fixedLanes) { -1e18f }
-            items.forEachIndexed { i, item ->
+            for (i in items.indices) {
+                val item = items[i]
+                // 密度抽样：按索引做确定性散列，同一集重复绘制结果稳定、不闪
+                if (keepThreshold < 1000) {
+                    val bucket = (((i * 2654435761L) and 0x7FFFFFFFL) % 1000L).toInt()
+                    if (bucket >= keepThreshold) {
+                        cache.laneOf[i] = LANE_DROPPED
+                        continue
+                    }
+                }
                 val start = item.timeMs.toFloat()
                 when (item.mode) {
                     DanmakuMode.SCROLL -> {
@@ -150,7 +165,15 @@ fun DanmakuOverlay(
                             cache.laneOf[i] = LANE_DROPPED
                         } else {
                             cache.laneOf[i] = lane
-                            scrollFree[lane] = start + scrollDuration
+                            // 轨道何时能放下一条：只要上一条的「尾巴」已经完全进入屏幕
+                            // 就够了，不必等它走完整个行程。以前占满 scrollDuration
+                            // 全程，一条轨道 8 秒才放一条，同屏永远只有几条。
+                            val estWidth = item.text.length * textSizePx * 0.62f + SCROLL_TAIL_PX
+                            val occupy = scrollDuration * (estWidth / (size.width + estWidth))
+                            scrollFree[lane] = start + occupy.coerceIn(
+                                scrollDuration * 0.10f,
+                                scrollDuration,
+                            )
                         }
                     }
 

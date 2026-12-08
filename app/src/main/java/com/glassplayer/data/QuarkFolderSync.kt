@@ -34,7 +34,7 @@ object QuarkFolderSync {
         folder: QuarkFolder,
         maxFiles: Int = 2000,
         maxDirs: Int = 300,
-    ): List<QuarkApi.ShareEntry> {
+    ): Collected {
         val session = api.shareSession(folder.url, folder.code)
         val out = ArrayList<QuarkApi.ShareEntry>()
         val seenKeys = HashSet<String>()
@@ -55,8 +55,15 @@ object QuarkFolderSync {
                 }
             }
         }
-        return out
+        // 把这次用的会话一起带出去：转存提交必须复用它，否则 token 与 stoken 不配对
+        return Collected(out, session)
     }
+
+    /** 扫描结果 + 本次使用的会话（转存时必须复用）。 */
+    data class Collected(
+        val videos: List<QuarkApi.ShareEntry>,
+        val session: Pair<String, String>,
+    )
 
     data class SyncOutcome(
         /** 目录里的视频总数 */
@@ -79,6 +86,7 @@ object QuarkFolderSync {
         api: QuarkApi,
         folder: QuarkFolder,
         videos: List<QuarkApi.ShareEntry>,
+        session: Pair<String, String>,
         existingNames: Set<String> = emptySet(),
         batchSize: Int = 60,
         onBatchSaved: (Set<String>) -> Unit = {},
@@ -94,7 +102,7 @@ object QuarkFolderSync {
         val addedKeys = HashSet<String>()
         var done = 0
         missing.chunked(batchSize).forEach { batch ->
-            val count = api.saveShareItems(folder.url, folder.code, batch)
+            val count = api.saveShareItems(folder.url, folder.code, batch, session)
             if (count <= 0) throw IllegalError("转存失败：这一批没有文件成功")
             val batchKeys = batch.map { key(it) }.toSet()
             batch.forEach { addedKeys += key(it) }

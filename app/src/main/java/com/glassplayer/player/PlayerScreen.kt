@@ -479,6 +479,7 @@ fun PlayerScreen(
     var danmakuLoadedLabel by remember { mutableStateOf<String?>(null) }
     var danmakuSpeed by remember { mutableFloatStateOf(settings.danmakuSpeed) }
     var danmakuArea by remember { mutableFloatStateOf(settings.danmakuArea) }
+    var danmakuDensity by remember { mutableFloatStateOf(settings.danmakuDensity) }
     var danmakuShowScroll by remember { mutableStateOf(settings.danmakuShowScroll) }
     var danmakuShowTop by remember { mutableStateOf(settings.danmakuShowTop) }
     var danmakuShowBottom by remember { mutableStateOf(settings.danmakuShowBottom) }
@@ -979,6 +980,7 @@ fun PlayerScreen(
                     speedFactor = danmakuSpeed,
                     areaFraction = danmakuArea,
                     playbackSpeed = actualSpeed,
+                    density = danmakuDensity,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -2547,6 +2549,20 @@ fun PlayerScreen(
                         // 10% 一档取整，范围 10% ~ 100%
                         danmakuArea = ((0.1f + it * 0.9f) * 10f).roundToInt() / 10f
                         settings.danmakuArea = danmakuArea
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "弹幕密度 ${(danmakuDensity * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GlasmioTheme.colors.content.copy(alpha = 0.7f),
+                )
+                SlimSlider(
+                    value = ((danmakuDensity - 0.2f) / 0.8f).coerceIn(0f, 1f),
+                    onValueChange = {
+                        // 20% ~ 100%，5% 一档
+                        danmakuDensity = ((0.2f + it * 0.8f) * 20f).roundToInt() / 20f
+                        settings.danmakuDensity = danmakuDensity
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

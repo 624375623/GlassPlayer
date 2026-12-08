@@ -395,62 +395,86 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
      */
     fun saveShare(url: String, passcode: String): Int {
         requireCookie()
-        val entries = shareEntries(url, passcode)
+        // 整个流程只换一次会话：stoken 与 share_fid_token 是配对绑定的，
+        // 换第二次会话后拿旧 token 去提交会被判「token 校验异常」
+        val session = shareSession(url, passcode)
+        val entries = shareEntries(url, passcode, session = session)
         if (entries.isEmpty()) throw IllegalError("分享里没有可转存的文件")
-        return saveShareItems(url, passcode, entries)
+        return saveShareItems(url, passcode, entries, session)
     }
 
     /**
      * 只转存指定条目（文件夹盘「同步新增」用）。
      * 条目来自分享 detail 的 fid + share_fid_token，可以跨目录混在一批里提交。
+     * @param session 预览时用过的 (pwd_id, stoken)；传进来才能保证 token 与会话配对。
      * @return 提交成功的条目数
      */
-    fun saveShareItems(url: String, passcode: String, items: List<ShareEntry>): Int {
+    fun saveShareItems(
+        url: String,
+        passcode: String,
+        items: List<ShareEntry>,
+        session: Pair<String, String>? = null,
+    ): Int {
         requireCookie()
         val saveable = items.filter { it.fid.isNotBlank() && it.token.isNotBlank() }
         if (saveable.isEmpty()) return 0
-        val (pwdId, stoken) = shareSession(url, passcode)
-        val shareReferer = "https://pan.quark.cn/s/$pwdId"
-        val fids = saveable.map { it.fid }
-        val tokens = saveable.map { it.token }
 
-        val saveUrl = "$DRIVE/share/sharepage/save?pr=ucpro&fr=pc&uc_param_str="
-        val body = JSONObject()
-            .put("fid_list", JSONArray(fids))
-            .put("fid_token_list", JSONArray(tokens))
-            .put("pwd_id", pwdId)
-            .put("stoken", stoken)
-            .put("to_pdir_fid", "0")
-            .put("scene", "link")
-        // save 是写操作，对会话新鲜度要求最严（网页端保存前页面一直在续签滑动会话）。
-        // 报「登录已过期」但 cookie 其实还能拉列表/播放时，先访问账号信息续签会话再重试一次；
-        // 真过期的话重试同样 401，报错不变。
-        val saveJson = runCatching {
-            JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
-        }.getOrElse { e ->
-            if (e is IllegalError && e.message?.contains("登录已过期") == true) {
-                DebugLog.record("quark", "save 401 → warm-up session, retry once")
-                runCatching {
-                    getRaw("https://pan.quark.cn/account/info", cookie = requireCookie())
-                }
-                val (pwdId2, stoken2) = shareSession(url, passcode)
-                body.put("pwd_id", pwdId2).put("stoken", stoken2)
-                JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
-            } else {
-                throw e
+        var current = session ?: shareSession(url, passcode)
+        var lastError: Exception? = null
+        // 两轮：第一轮用传入的会话（提交前先刷新 token），
+        // 若仍报 token 校验异常，说明这轮会话整体已失效，换全新会话再来一次。
+        for (round in 0 until 2) {
+            val (pwdId, stoken) = current
+            val shareReferer = "https://pan.quark.cn/s/$pwdId"
+            // token 有时效（预览面板停留几分钟就可能过期），提交前用同一个 stoken
+            // 重新拉一次 detail，拿最新的 share_fid_token；子目录条目刷不到就沿用原值
+            val fresh = runCatching {
+                shareEntries(url, passcode, "0", current)
+                    .filter { it.token.isNotBlank() }
+                    .associate { it.fid to it.token }
+            }.getOrDefault(emptyMap())
+
+            val body = JSONObject()
+                .put("fid_list", JSONArray(saveable.map { it.fid }))
+                .put("fid_token_list", JSONArray(saveable.map { fresh[it.fid] ?: it.token }))
+                .put("pwd_id", pwdId)
+                .put("stoken", stoken)
+                .put("to_pdir_fid", "0")
+                .put("scene", "link")
+
+            val attempt = runCatching {
+                val saveUrl = "$DRIVE/share/sharepage/save?pr=ucpro&fr=pc&uc_param_str="
+                val json = JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
+                ensureOk(json)
+                json
             }
-        }
-        ensureOk(saveJson)
-        val taskId = saveJson.optJSONObject("data")?.optString("task_id").orEmpty()
-        if (taskId.isBlank()) throw IllegalError("转存任务创建失败")
+            attempt.getOrNull()?.let { saveJson ->
+                val taskId = saveJson.optJSONObject("data")?.optString("task_id").orEmpty()
+                if (taskId.isBlank()) throw IllegalError("转存任务创建失败")
+                return pollSaveTask(taskId, shareReferer, saveable.size)
+            }
 
+            val error = attempt.exceptionOrNull() as? Exception ?: IllegalError("转存失败")
+            lastError = error
+            val message = error.message.orEmpty()
+            val retriable = message.contains("token") || message.contains("登录已过期")
+            DebugLog.record("quark", "save fail round=$round retriable=$retriable · $message")
+            if (!retriable || round == 1) throw error
+            // 会话整体失效：换一套全新的 stoken + token 再试
+            current = shareSession(url, passcode)
+        }
+        throw lastError ?: IllegalError("转存失败")
+    }
+
+    /** 轮询转存任务直到完成。 */
+    private fun pollSaveTask(taskId: String, shareReferer: String, count: Int): Int {
         repeat(30) {
             Thread.sleep(1000)
             val taskUrl = "$DRIVE/task?pr=ucpro&fr=pc&uc_param_str=&task_id=$taskId"
             val taskJson = JSONObject(getRaw(taskUrl, requireCookie(), referer = shareReferer))
             ensureOk(taskJson)
             when (taskJson.optJSONObject("data")?.optInt("status", 1)) {
-                2 -> return saveable.size
+                2 -> return count
                 3 -> throw IllegalError("转存失败：分享可能已失效")
             }
         }

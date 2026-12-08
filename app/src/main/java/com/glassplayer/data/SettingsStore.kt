@@ -313,6 +313,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getFloat("danmaku_area", 0.6f)
         set(value) = prefs.edit().putFloat("danmaku_area", value).apply()
 
+    /** 弹幕密度，0.2 ~ 1.0：按比例抽样保留弹幕，越低越清爽（轨道满时仍会丢弃防叠字）。 */
+    var danmakuDensity: Float
+        get() = prefs.getFloat("danmaku_density", 0.85f)
+        set(value) = prefs.edit().putFloat("danmaku_density", value).apply()
+
     var danmakuShowScroll: Boolean
         get() = prefs.getBoolean("danmaku_show_scroll", true)
         set(value) = prefs.edit().putBoolean("danmaku_show_scroll", value).apply()
