@@ -308,9 +308,9 @@ class SettingsStore(context: Context) {
         get() = prefs.getFloat("danmaku_speed", 1.0f)
         set(value) = prefs.edit().putFloat("danmaku_speed", value).apply()
 
-    /** 弹幕显示区域占屏幕高度的比例，0.3 ~ 1.0。 */
+    /** 弹幕显示区域占屏幕高度的比例，0.1 ~ 1.0（设置里按 10% 一档取整）。 */
     var danmakuArea: Float
-        get() = prefs.getFloat("danmaku_area", 0.62f)
+        get() = prefs.getFloat("danmaku_area", 0.6f)
         set(value) = prefs.edit().putFloat("danmaku_area", value).apply()
 
     var danmakuShowScroll: Boolean

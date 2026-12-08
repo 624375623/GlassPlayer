@@ -109,11 +109,14 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
                 if (key != null && key.equals("Set-Cookie", ignoreCase = true)) {
                     values?.forEach { raw ->
                         val pair = raw.substringBefore(';').trim()
-                        if (pair.contains('=') && !pair.startsWith("=")) {
-                            val name = pair.substringBefore('=').trim()
-                            if (name.isNotBlank() && cookies.none { it.startsWith("$name=") }) {
-                                cookies += pair
-                            }
+                        val name = pair.substringBefore('=').trim()
+                        val value = pair.substringAfter('=', "").trim()
+                        val deleted = value.isEmpty() || value.equals("deleted", true) ||
+                            raw.contains("Max-Age=0", true)
+                        if (pair.contains('=') && name.isNotBlank() && !deleted &&
+                            cookies.none { it.startsWith("$name=") }
+                        ) {
+                            cookies += pair
                         }
                     }
                 }
@@ -287,8 +290,13 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
             if (key != null && key.equals("Set-Cookie", ignoreCase = true)) {
                 values?.forEach { raw ->
                     val pair = raw.substringBefore(';').trim()
-                    if (pair.contains('=') && !pair.startsWith("=")) {
-                        map[pair.substringBefore('=')] = pair.substringAfter('=')
+                    val name = pair.substringBefore('=').trim()
+                    val value = pair.substringAfter('=', "").trim()
+                    // 删除型 Set-Cookie（值空/deleted、Max-Age=0）：跳过，防止把有效登录态冲掉
+                    val deleted = value.isEmpty() || value.equals("deleted", true) ||
+                        raw.contains("Max-Age=0", true)
+                    if (pair.contains('=') && name.isNotBlank() && !deleted) {
+                        map[name] = value
                     }
                 }
             }
@@ -414,7 +422,24 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
             .put("stoken", stoken)
             .put("to_pdir_fid", "0")
             .put("scene", "link")
-        val saveJson = JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
+        // save 是写操作，对会话新鲜度要求最严（网页端保存前页面一直在续签滑动会话）。
+        // 报「登录已过期」但 cookie 其实还能拉列表/播放时，先访问账号信息续签会话再重试一次；
+        // 真过期的话重试同样 401，报错不变。
+        val saveJson = runCatching {
+            JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
+        }.getOrElse { e ->
+            if (e is IllegalError && e.message?.contains("登录已过期") == true) {
+                DebugLog.record("quark", "save 401 → warm-up session, retry once")
+                runCatching {
+                    getRaw("https://pan.quark.cn/account/info", cookie = requireCookie())
+                }
+                val (pwdId2, stoken2) = shareSession(url, passcode)
+                body.put("pwd_id", pwdId2).put("stoken", stoken2)
+                JSONObject(postRaw(saveUrl, requireCookie(), body.toString(), referer = shareReferer))
+            } else {
+                throw e
+            }
+        }
         ensureOk(saveJson)
         val taskId = saveJson.optJSONObject("data")?.optString("task_id").orEmpty()
         if (taskId.isBlank()) throw IllegalError("转存任务创建失败")
@@ -437,12 +462,15 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
 
     private fun ensureOk(json: JSONObject) {
         val status = json.optInt("status", 200)
-        if (status != 200 || json.optInt("code", 0) != 0) {
+        val code = json.optInt("code", 0)
+        if (status != 200 || code != 0) {
             val message = json.optString("message").ifBlank { "请求失败（$status）" }
-            if (status == 401 || json.optInt("code") == 31001) {
-                throw IllegalError("登录已过期，请重新扫码登录")
+            DebugLog.record("quark", "api error · status=$status code=$code · $message")
+            if (status == 401 || code == 31001) {
+                // 31001 = 服务端没认出登录态；把服务端原话带上，方便区分「真过期」和「会话没续签」
+                throw IllegalError("登录已过期，请重新扫码登录（服务端：$message）")
             }
-            throw IllegalError(message)
+            throw IllegalError(if (message.isBlank() || message == "ok") "请求失败（$status）" else message)
         }
     }
 
@@ -493,7 +521,7 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
             val code = conn.responseCode
             DebugLog.record("quark", "$method ${url.substringBefore('?')} → HTTP $code")
             if (url.contains("drive.quark.cn") || url.contains("drive-pc.quark.cn") ||
-                url.contains("/account/")
+                url.contains("drive-h.quark.cn") || url.contains("pan.quark.cn")
             ) {
                 mergeResponseCookies(conn)
             }
@@ -504,9 +532,14 @@ class QuarkApi(private val context: Context, private val settings: SettingsStore
                 out.toString("UTF-8")
             } ?: ""
             if (code !in 200..299) {
-                if (code == 401 || code == 403) throw IllegalError("登录已过期，请重新扫码登录")
+                DebugLog.record("quark", "http error · $method ${url.substringBefore('?')} · ${text.take(200)}")
                 val detail = runCatching { JSONObject(text).optString("message") }
                     .getOrNull()?.takeIf { it.isNotBlank() && it != "ok" }
+                if (code == 401) {
+                    throw IllegalError("登录已过期，请重新扫码登录" + (detail?.let { "（服务端：$it）" } ?: ""))
+                }
+                // 403/其他状态不一定是登录问题（风控、违规、会员限制都会这样回），
+                // 展示服务端真实原因，别再一律报成登录过期
                 val friendly = when {
                     detail == null -> "网盘请求失败（HTTP $code）"
                     detail.contains("size limit", ignoreCase = true) ->

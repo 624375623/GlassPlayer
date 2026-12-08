@@ -283,6 +283,8 @@ fun PlayerScreen(
     // 锁屏按钮不只是藏控件：同时把系统方向锁在当前方向，翻手机不再转屏
     LaunchedEffect(locked) { onLockChange(locked) }
     var speed by remember { mutableFloatStateOf(settings.defaultSpeed) }
+    // 播放器实际倍速：长按加速 / 菜单调速都改的是 controller，弹幕时间轴外推要用真实值
+    var actualSpeed by remember { mutableFloatStateOf(settings.defaultSpeed) }
     // 画面比例：0 适应 / 1 缩放铺满 / 2 拉伸铺满 / 3 固定宽度 / 4 自定义宽高比
     // 记忆是「一个视频一份」的：当前视频设过就恢复，没设过一律回到适应屏幕
     val initialVideoKey = entries.getOrNull(initialIndex)?.key ?: ""
@@ -860,6 +862,7 @@ fun PlayerScreen(
                 durationMs = player.duration.coerceAtLeast(0L)
                 bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
                 isPlaying = player.isPlaying
+                actualSpeed = player.playbackParameters.speed
                 // 恢复播放后逐帧锚点作废，否则之后手动 seek 会被冻结窗口挡住
                 if (player.isPlaying && frameAnchorMs != null) clearFrameAnchor()
                 if (aPointMs >= 0 && bPointMs > aPointMs && player.currentPosition >= bPointMs) {
@@ -975,6 +978,7 @@ fun PlayerScreen(
                     textScale = danmakuScale,
                     speedFactor = danmakuSpeed,
                     areaFraction = danmakuArea,
+                    playbackSpeed = actualSpeed,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1043,9 +1047,14 @@ fun PlayerScreen(
                             currentPosition = { positionMs },
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTapCenter = {
-                                controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                                controller?.let {
+                                    if (it.isPlaying) it.pause() else it.play()
+                                    // 提示描述切换后的状态：读 controller 的实时值。
+                                    // 不能用 isPlaying 这个 state —— Player.Listener 会在
+                                    // pause()/play() 里同步把它刷成新值，按旧假设写正好说反
+                                    gestureHint = if (it.isPlaying) "继续播放" else "已暂停"
+                                }
                                 controlsVisible = true
-                                gestureHint = if (isPlaying) "已暂停" else "继续播放"
                             },
                             onDoubleTapLeft = {
                                 clearFrameAnchor()
@@ -2528,14 +2537,15 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "显示区域 ${(danmakuArea * 100).toInt()}%（屏幕高度）",
+                    "显示区域 ${(danmakuArea * 100).roundToInt()}%（屏幕高度）",
                     style = MaterialTheme.typography.labelMedium,
                     color = GlasmioTheme.colors.content.copy(alpha = 0.7f),
                 )
                 SlimSlider(
-                    value = ((danmakuArea - 0.3f) / 0.7f).coerceIn(0f, 1f),
+                    value = ((danmakuArea - 0.1f) / 0.9f).coerceIn(0f, 1f),
                     onValueChange = {
-                        danmakuArea = 0.3f + it * 0.7f
+                        // 10% 一档取整，范围 10% ~ 100%
+                        danmakuArea = ((0.1f + it * 0.9f) * 10f).roundToInt() / 10f
                         settings.danmakuArea = danmakuArea
                     },
                     modifier = Modifier.fillMaxWidth(),
