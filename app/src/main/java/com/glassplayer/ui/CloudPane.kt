@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -216,6 +217,9 @@ fun CloudPane(
 
     val cloudSheetOpen = showLogin || showSortSheet || actionFile != null || showHiddenSheet
     LaunchedEffect(cloudSheetOpen) { onSheetVisibleChange(cloudSheetOpen) }
+    // 页面被整体切走（例如转存完成直接跳到网盘页）时不会再触发上面的 LaunchedEffect，
+    // 父级就会一直以为弹层还开着：顶部补缺口那层深色遮罩留着，底部导航被移出屏幕
+    DisposableEffect(Unit) { onDispose { onSheetVisibleChange(false) } }
 
     LaunchedEffect(state.currentFolder.first, state.loggedIn) {
         if (state.loggedIn) state.load(state.currentFolder.first, 1, append = false)
@@ -381,6 +385,22 @@ fun CloudPane(
             val uris = ArrayList<String>(total)
             repeat(total) { uris.add("") }
             uris[index] = playUrl
+
+            // 整季一起登记：点「下一集」切到哪一集，记录页都要有对应条目可显示
+            withContext(Dispatchers.IO) {
+                settings.saveCloudVideos(
+                    ordered.map {
+                        com.glassplayer.data.CloudVideo(
+                            fid = it.fid,
+                            name = it.name,
+                            size = it.size,
+                            updatedAt = it.updatedAt,
+                            parentFid = state.currentFolder.first,
+                            parentName = state.currentFolder.second,
+                        )
+                    },
+                )
+            }
 
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 putStringArrayListExtra(PlayerActivity.EXTRA_URIS, uris)

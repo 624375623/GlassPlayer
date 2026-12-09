@@ -18,6 +18,13 @@ data class CloudVideo(
     val key: String get() = "quark://$fid"
 }
 
+/** 某个网盘视频上次选中的弹幕整季上下文：系列列表 + 当时是第几集。 */
+data class DanmakuMemory(
+    val series: List<com.glassplayer.danmaku.DanmakuMatch>,
+    val seriesIndex: Int,
+    val title: String,
+)
+
 /** 字幕库里的一条：SAF 文档 URI + 显示名 + 所属文件夹（相对导入目录）。 */
 data class SubtitleFile(
     val uri: String,
@@ -532,8 +539,45 @@ class SettingsStore(context: Context) {
     fun saveCloudVideo(video: CloudVideo) {
         val current = cloudVideos().associateBy { it.fid }.toMutableMap()
         current[video.fid] = video
+        writeCloudVideos(current.values)
+    }
+
+    /**
+     * 一次登记整季的网盘条目。
+     *
+     * 之前只有「点开的那一集」会被写进元信息表，用户在播放页点「下一集」看到的 189
+     * 从来没进过这张表：进度和 last_played 都按 quark://fid 写下了，但「记录」页
+     * 只有存在于元信息表里的条目才能被渲染出来，于是记录一直停在 188。
+     * 打开网盘剧集时把整段播放列表一起登记，切到哪一集都有条目可用。
+     */
+    fun saveCloudVideos(videos: List<CloudVideo>) {
+        if (videos.isEmpty()) return
+        val current = cloudVideos().associateBy { it.fid }.toMutableMap()
+        var changed = false
+        videos.forEach { incoming ->
+            val old = current[incoming.fid]
+            val merged = if (old == null) {
+                incoming
+            } else {
+                incoming.copy(
+                    // 播放页只能拿到标题，父目录 / 时长要保留原来那份，不能被打回空值
+                    parentFid = incoming.parentFid.ifBlank { old.parentFid },
+                    parentName = incoming.parentName.ifBlank { old.parentName },
+                    durationMs = if (incoming.durationMs > 0) incoming.durationMs else old.durationMs,
+                    updatedAt = if (incoming.updatedAt > 0) incoming.updatedAt else old.updatedAt,
+                )
+            }
+            if (merged != old) {
+                current[incoming.fid] = merged
+                changed = true
+            }
+        }
+        if (changed) writeCloudVideos(current.values)
+    }
+
+    private fun writeCloudVideos(videos: Collection<CloudVideo>) {
         val array = JSONArray()
-        current.values
+        videos
             // 有播放记录的条目排在前面。下面有条数上限，整季两百集 × 好几部剧很容易撞上：
             // 只按「最近更新」排序截断时，正在看的那几集会被挤出去，表现就是「记录」页
             // 永远停在某一集，下一集明明写过进度也渲染不出来。
@@ -813,6 +857,73 @@ class SettingsStore(context: Context) {
         if (videoKey.isBlank()) return
         prefs.edit().putString("video_subtitle_$videoKey", uriOrOff).apply()
     }
+
+    // ---------- 弹幕记忆（网盘集没有稳定文件指纹，只能按播放 key 记） ----------
+
+    /**
+     * 记住某个视频上次选中的弹幕是哪一部的哪一集，以及整季列表。
+     *
+     * 弹幕条数本身按 key 落在 DanmakuCache 里；这里只存「这次选的是哪一部、
+     * 第几集、整季包含哪些集」，重启后重新进同一集就能直接恢复上次的弹幕，
+     * 点下一集也能继续顺着整季往下取，而不是清空关键词重新搜一遍。
+     */
+    fun saveDanmakuMemory(
+        videoKey: String,
+        series: List<com.glassplayer.danmaku.DanmakuMatch>,
+        seriesIndex: Int,
+        title: String,
+    ) {
+        if (videoKey.isBlank() || series.isEmpty()) return
+        runCatching {
+            val array = JSONArray()
+            series.take(300).forEach { match ->
+                array.put(
+                    JSONObject()
+                        .put("source", match.source)
+                        .put("id", match.id)
+                        .put("title", match.title)
+                        .put("subtitle", match.subtitle),
+                )
+            }
+            val payload = JSONObject()
+                .put("series", array)
+                .put("index", seriesIndex.coerceIn(0, series.size - 1))
+                .put("title", title)
+            prefs.edit().putString(danmakuMemoryKey(videoKey), payload.toString()).apply()
+        }
+    }
+
+    fun danmakuMemory(videoKey: String): DanmakuMemory? {
+        if (videoKey.isBlank()) return null
+        val raw = prefs.getString(danmakuMemoryKey(videoKey), null) ?: return null
+        return runCatching {
+            val payload = JSONObject(raw)
+            val array = payload.optJSONArray("series") ?: return null
+            val series = buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    add(
+                        com.glassplayer.danmaku.DanmakuMatch(
+                            source = item.optString("source"),
+                            id = id,
+                            title = item.optString("title"),
+                            subtitle = item.optString("subtitle"),
+                        ),
+                    )
+                }
+            }
+            if (series.isEmpty()) return null
+            DanmakuMemory(
+                series = series,
+                seriesIndex = payload.optInt("index", 0).coerceIn(0, series.lastIndex),
+                title = payload.optString("title"),
+            )
+        }.getOrNull()
+    }
+
+    private fun danmakuMemoryKey(videoKey: String) =
+        "dm_mem_" + Integer.toHexString(videoKey.hashCode()) + "_" + videoKey.length
 
     fun resetPlaybackMemory() {
         val editor = prefs.edit()

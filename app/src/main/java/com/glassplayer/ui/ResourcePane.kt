@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -107,6 +108,9 @@ fun ResourcePane(
             preview != null || folderPreview != null || showAddFolder || webSource != null,
         )
     }
+    // 转存成功后会立刻切到网盘页，本页随即被销毁：这里补一次 false，
+    // 否则父级的「有弹层」状态残留，顶部遮罩和下沉的导航栏都会卡住
+    DisposableEffect(Unit) { onDispose { onSheetVisibleChange(false) } }
 
     fun statusOf(link: ResourceLink): String =
         statuses[link.url] ?: statuses[MipanApi.dedupeKey(link.url)] ?: "unknown"

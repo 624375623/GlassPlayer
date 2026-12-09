@@ -518,10 +518,43 @@ fun PlayerScreen(
     }
 
     val initialUri = remember { entries.getOrNull(initialIndex)?.uri }
+    val initialKey = remember {
+        entries.getOrNull(initialIndex)?.key?.takeIf { it.isNotBlank() } ?: initialUri
+    }
+    // 网盘集要先查本地缓存/记忆，查不到才去在线搜；用这个标记让「自动搜索」等它跑完
+    var danmakuBootChecked by remember { mutableStateOf(false) }
     LaunchedEffect(initialUri) {
-        val uri = initialUri ?: return@LaunchedEffect
-        // 网盘视频没有本地文件指纹，跳过按文件缓存恢复，直接进入在线搜索
-        if (uri.startsWith("content://") && danmakuItems.isEmpty()) restoreDanmaku(uri)
+        val uri = initialUri
+        if (uri == null || danmakuItems.isNotEmpty()) {
+            danmakuBootChecked = true
+            return@LaunchedEffect
+        }
+        if (uri.startsWith("content://")) {
+            restoreDanmaku(uri)
+            danmakuBootChecked = true
+            return@LaunchedEffect
+        }
+        // 网盘直链每次进播放页都会重新签发，文件指纹也算不出来：
+        // 只能按稳定 key（quark://fid）取上次这一集加载过的弹幕，
+        // 顺带把上次选中的整季上下文恢复出来，点下一集才能继续顺推
+        val key = initialKey
+        if (!key.isNullOrBlank()) {
+            val cached = withContext(Dispatchers.IO) { DanmakuCache.load(context, key) }
+            if (cached != null) {
+                danmakuItems = cached.second
+                danmakuLoadedLabel = cached.first
+                danmakuEnabled = true
+            }
+            withContext(Dispatchers.IO) { settings.danmakuMemory(key) }?.let { memory ->
+                if (danmakuSeries.isEmpty()) {
+                    danmakuSeries = memory.series
+                    danmakuSeriesIndex = memory.seriesIndex.coerceIn(0, memory.series.lastIndex)
+                    danmakuAnchorPlayerIndex = initialIndex
+                    danmakuAnchorSeriesIndex = danmakuSeriesIndex
+                }
+            }
+        }
+        danmakuBootChecked = true
     }
 
     // 屏蔽词 + 类型开关在渲染前过滤一次，改设置立即生效，不用重新拉弹幕
@@ -1735,8 +1768,15 @@ fun PlayerScreen(
                 val uri = controller?.currentMediaItem?.mediaId
                 if (!uri.isNullOrBlank()) {
                     val savedLabel = danmakuLoadedLabel ?: label
+                    // 一起记住「这次选的是哪一部、第几集、整季有哪些集」：
+                    // 只缓存弹幕条目的话，重启后点下一集仍然没有整季上下文可顺推
+                    val memorySeries = if (danmakuSeries.isNotEmpty()) danmakuSeries else listOf(target)
+                    val memoryIndex = memorySeries.indexOfFirst { it.id == target.id }
+                        .takeIf { it >= 0 }
+                        ?: danmakuSeriesIndex.coerceIn(0, memorySeries.lastIndex)
                     withContext(Dispatchers.IO) {
                         DanmakuCache.save(context, uri, savedLabel, merged)
+                        settings.saveDanmakuMemory(uri, memorySeries, memoryIndex, target.title)
                     }
                 }
                 showDanmakuSheet = false
@@ -1822,9 +1862,12 @@ fun PlayerScreen(
         }
     }
 
-    // 网盘视频没有本地文件指纹，进播放页自动按文件名找一次弹幕
-    LaunchedEffect(initialUri) {
-        if (initialUri?.startsWith("http") == true && danmakuItems.isEmpty() && !danmakuBusy) {
+    // 网盘视频没有本地文件指纹，进播放页自动按文件名找一次弹幕；
+    // 先等启动时的缓存/记忆恢复跑完，避免刚恢复出来的弹幕又被搜索覆盖
+    LaunchedEffect(initialUri, danmakuBootChecked) {
+        if (initialUri?.startsWith("http") == true && danmakuBootChecked &&
+            danmakuItems.isEmpty() && !danmakuBusy
+        ) {
             runDanmakuSearch()
         }
     }
@@ -1854,6 +1897,22 @@ fun PlayerScreen(
                     DanmakuCache.save(context, uri, danmakuLoadedLabel ?: local.first, items)
                 }
                 return@LaunchedEffect
+            }
+        }
+        // 网盘集：直链会变，缓存只能按 quark://fid 取；命中就恢复这一集自己的弹幕，
+        // 没命中再走下面的整季顺推 / 重新搜索
+        if (uri == null) {
+            val cloudKey = controller?.currentMediaItem?.mediaId
+                ?.takeIf { it.startsWith("quark://") }
+                ?: entries.getOrNull(currentIndex)?.key?.takeIf { it.startsWith("quark://") }
+            if (cloudKey != null) {
+                val cached = withContext(Dispatchers.IO) { DanmakuCache.load(context, cloudKey) }
+                if (cached != null) {
+                    danmakuItems = cached.second
+                    danmakuLoadedLabel = cached.first
+                    danmakuEnabled = true
+                    return@LaunchedEffect
+                }
             }
         }
         if (!danmakuAutoNext) return@LaunchedEffect

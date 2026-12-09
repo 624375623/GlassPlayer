@@ -39,15 +39,15 @@ class PlayerActivity : ComponentActivity() {
     private var autoOrientation = true
     /** 播放中的定时进度落盘任务，null 表示当前没有在跑。 */
     private var progressTicker: Runnable? = null
-    // 播放页「锁定屏幕」期间的方向锁：锁定时按当前方向定死，解锁恢复原来的策略
-    private var orientationLocked = false
-    private var orientationBeforeLock = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     /**
      * 本次播放页的播放列表。进度落盘要按「当前第几条 → 这条自己的稳定 key」反查，
      * 不能只信 MediaController 当前条目的 mediaId：切集瞬间（占位条目报错 → 解析直链
      * → 替换条目）读到的 mediaId 可能还是上一集的，网盘剧集就会一直记在 188。
      */
     private var playlist: List<PlaylistEntry> = emptyList()
+    // 播放页「锁定屏幕」期间的方向锁：锁定时按当前方向定死，解锁恢复原来的策略
+    private var orientationLocked = false
+    private var orientationBeforeLock = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

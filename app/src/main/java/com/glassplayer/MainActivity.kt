@@ -216,6 +216,23 @@ class MainActivity : ComponentActivity() {
             val uris = ArrayList<String>(total).apply { repeat(total) { add("") } }
             uris[index] = playUrl
 
+            // 从「记录 / 收藏」进来也一样：整季先登记到元信息表，
+            // 之后在播放页点下一集，记录页才能显示出新那一集
+            withContext(Dispatchers.IO) {
+                settings.saveCloudVideos(
+                    ordered.map {
+                        com.glassplayer.data.CloudVideo(
+                            fid = it.fid,
+                            name = it.name,
+                            size = it.size,
+                            updatedAt = it.updatedAt,
+                            parentFid = saved?.parentFid.orEmpty(),
+                            parentName = saved?.parentName.orEmpty(),
+                        )
+                    },
+                )
+            }
+
             val intent = Intent(this@MainActivity, PlayerActivity::class.java).apply {
                 putStringArrayListExtra(PlayerActivity.EXTRA_URIS, uris)
                 putStringArrayListExtra(

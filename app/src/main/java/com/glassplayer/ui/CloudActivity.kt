@@ -263,6 +263,22 @@ private fun CloudScreen(
             repeat(total) { uris.add("") }
             uris[index] = playUrl
 
+            // 整季一起登记元信息，播放页点「下一集」后记录页才有新那一集可显示
+            withContext(Dispatchers.IO) {
+                settings.saveCloudVideos(
+                    ordered.map {
+                        com.glassplayer.data.CloudVideo(
+                            fid = it.fid,
+                            name = it.name,
+                            size = it.size,
+                            updatedAt = it.updatedAt,
+                            parentFid = currentFolder.first,
+                            parentName = currentFolder.second,
+                        )
+                    },
+                )
+            }
+
             val seriesLabel = seriesTitle(file.name, currentFolder.second)
             context.startActivity(
                 Intent(context, PlayerActivity::class.java).apply {

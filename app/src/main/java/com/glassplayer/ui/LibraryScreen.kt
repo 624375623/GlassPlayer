@@ -248,6 +248,12 @@ fun LibraryScreen(
 
     var cloudSheetOpen by remember { mutableStateOf(false) }
     var resourceSheetOpen by remember { mutableStateOf(false) }
+    // 切页时强制复位：转存成功会从「资源」直接跳到「网盘」，
+    // 被切走的页面来不及上报「弹层已关」，残留的 true 会把顶部遮罩和底部导航一起卡住
+    LaunchedEffect(tab) {
+        cloudSheetOpen = false
+        resourceSheetOpen = false
+    }
     // 标题栏实测高度：网盘 / 资源页的弹层遮罩只盖住列表区域，
     // 需要按这个高度把顶部（状态栏 + 标题栏）也压暗，否则会露出一条亮边
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -715,6 +721,10 @@ fun LibraryScreen(
                                 settings = settings,
                                 modifier = Modifier.fillMaxSize(),
                                 onSaved = {
+                                    // 先收起弹层状态，再跳页：否则页面销毁时不会再有回调，
+                                    // 「有弹层」的标志留在父级，顶部遮罩和导航栏就都回不来了
+                                    resourceSheetOpen = false
+                                    cloudSheetOpen = false
                                     cloudState.crumbs = listOf("0" to "我的网盘")
                                     tab = TAB_CLOUD
                                 },

@@ -18,7 +18,7 @@ import java.security.MessageDigest
  */
 object DanmakuCache {
 
-    private const val MAX_FILES = 8
+    private const val MAX_FILES = 24
     private const val MAGIC = "gp-danmaku-v1"
 
     /** 计算指纹采样长度：前 16MB 足够区分绝大多数视频。 */
