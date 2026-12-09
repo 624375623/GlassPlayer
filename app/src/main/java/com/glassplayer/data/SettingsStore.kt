@@ -534,8 +534,15 @@ class SettingsStore(context: Context) {
         current[video.fid] = video
         val array = JSONArray()
         current.values
-            .sortedByDescending { it.updatedAt }
-            .take(600)
+            // 有播放记录的条目排在前面。下面有条数上限，整季两百集 × 好几部剧很容易撞上：
+            // 只按「最近更新」排序截断时，正在看的那几集会被挤出去，表现就是「记录」页
+            // 永远停在某一集，下一集明明写过进度也渲染不出来。
+            .sortedWith(
+                compareByDescending<CloudVideo> {
+                    prefs.contains("last_played_${it.key}") || prefs.contains("pos_${it.key}")
+                }.thenByDescending { it.updatedAt },
+            )
+            .take(2000)
             .forEach { item ->
                 array.put(
                     JSONObject()

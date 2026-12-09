@@ -495,6 +495,12 @@ fun PlayerScreen(
     var danmakuAnchorSeriesIndex by remember { mutableIntStateOf(-1) }
     var danmakuAutoNext by remember { mutableStateOf(settings.danmakuAutoNext) }
     var episodeToken by remember { mutableIntStateOf(0) }
+    // 上一次切集时的 mediaId。网盘切到还没解析直链的集时，占位条目会立刻报错、
+    // 解析完再 replaceMediaItem，这又会回调一次 onMediaItemTransition；两次的
+    // mediaId 完全一样，只是 uri 从占位换成了直链。不能把它当成切集：
+    // 否则刚拉回来的弹幕会被第二次回调清空，第二次又因为 danmakuBusy 直接放弃，
+    // 表现就是「切集后弹幕一直空着」。
+    var lastTransitionKey by remember { mutableStateOf("") }
 
     // 退出再点开同一集：先读缓存（按内容指纹），缓存没有就看同目录有没有同名弹幕文件
     suspend fun restoreDanmaku(uri: String) {
@@ -803,6 +809,11 @@ fun PlayerScreen(
                 aPointMs = -1L
                 bPointMs = -1L
                 clearFrameAnchor()
+                val nextUri = mediaItem?.mediaId.orEmpty()
+                // 同一个条目只是换了 uri（网盘占位 → 解析好的直链）：保留已加载的弹幕和
+                // 集数上下文，别把一次切集拆成两次处理
+                if (nextUri.isNotBlank() && nextUri == lastTransitionKey) return
+                lastTransitionKey = nextUri
                 subtitleTrack = null
                 subtitleRestoredFor = null
                 subtitleEpoch++
@@ -810,8 +821,7 @@ fun PlayerScreen(
                 danmakuLoadedLabel = null
                 danmakuResults = emptyList()
                 danmakuMessage = null
-                val nextUri = mediaItem?.mediaId
-                if (!nextUri.isNullOrBlank()) episodeToken++
+                if (nextUri.isNotBlank()) episodeToken++
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -903,6 +913,45 @@ fun PlayerScreen(
     val liveIndex = liveIndexSafe(currentIndex)
     val liveCount = controller?.mediaItemCount ?: entries.size
     val title = liveTitle(liveIndex).ifBlank { "正在播放" }
+
+    // ---- 播放进度落盘：跟着「播放页当前真实条目」走，不再只靠 Activity.onStop ----
+    // 旧实现只在退出时从 MediaController 读一次当前条目，切集瞬间（占位条目报错 →
+    // 解析直链 → 替换条目）读到的条目可能已经是上一集，网盘剧集就一直停在 188。
+    // 这里按当前条目的稳定 key 秒级落盘：进一集先标记「看过」，切集时协程被取消的
+    // finally 里再补最后一次位置，不会漏掉刚看完那一集的结尾进度。
+    val progressKey = liveKey(liveIndex)
+    LaunchedEffect(progressKey) {
+        if (progressKey.isBlank()) return@LaunchedEffect
+        settings.markPlayed(progressKey)
+        // 只记「这一集自己观测到的位置」：切集时协程被取消，此刻 controller 已经指向
+        // 新一集，再去读 currentPosition 会把新集的 0 秒写回上一集
+        var lastPos = 0L
+        try {
+            while (true) {
+                delay(2_000)
+                val p = controller ?: continue
+                val pos = runCatching { p.currentPosition }.getOrDefault(0L)
+                if (pos > 0) {
+                    lastPos = pos
+                    settings.savePosition(progressKey, pos)
+                    // 网盘接口不返回时长，第一次播出来后回写元信息，列表就不再显示 00:00
+                    if (progressKey.startsWith("quark://")) {
+                        val dur = runCatching { p.duration }.getOrDefault(0L)
+                        if (dur > 0) {
+                            val fid = progressKey.removePrefix("quark://")
+                            settings.cloudVideo(fid)?.let { video ->
+                                if (video.durationMs != dur) {
+                                    settings.saveCloudVideo(video.copy(durationMs = dur))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (lastPos > 0) settings.savePosition(progressKey, lastPos)
+        }
+    }
     // 4K 视频不参与玻璃采样：视频层独立绘制，玻璃控件只采样固定深色渐变，
     // 避免把高分辨率画面卷进 GraphicsLayer 采样导致掉帧甚至卡死。
     // 跟随主页配色：深色主题深墨蓝、浅色主题浅蓝渐变，布局与层级不变
@@ -1807,7 +1856,15 @@ fun PlayerScreen(
                 return@LaunchedEffect
             }
         }
-        if (!danmakuAutoNext || danmakuBusy) return@LaunchedEffect
+        if (!danmakuAutoNext) return@LaunchedEffect
+        // 上一集/上一次的搜索可能还在跑：等它收尾再接着匹配这一集，不要直接放弃
+        //（直接 return 的话这一集就永远没有弹幕，退出再进才恢复）
+        var waited = 0
+        while (danmakuBusy && waited < 80) {
+            delay(100)
+            waited++
+        }
+        if (danmakuBusy) danmakuBusy = false
         // 有锚点：按“当前播放位置相对锚点的偏移”取正片列表对应集，
         // 文件名集号与弹幕源集号不一致也能正确顺推（第19集 → 第20集）
         if (danmakuAnchorPlayerIndex >= 0 && danmakuSeries.isNotEmpty()) {

@@ -42,6 +42,12 @@ class PlayerActivity : ComponentActivity() {
     // 播放页「锁定屏幕」期间的方向锁：锁定时按当前方向定死，解锁恢复原来的策略
     private var orientationLocked = false
     private var orientationBeforeLock = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    /**
+     * 本次播放页的播放列表。进度落盘要按「当前第几条 → 这条自己的稳定 key」反查，
+     * 不能只信 MediaController 当前条目的 mediaId：切集瞬间（占位条目报错 → 解析直链
+     * → 替换条目）读到的 mediaId 可能还是上一集的，网盘剧集就会一直记在 188。
+     */
+    private var playlist: List<PlaylistEntry> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,6 +91,7 @@ class PlayerActivity : ComponentActivity() {
             finish()
             return
         }
+        playlist = entries
         // 进程/Activity 被系统回收后恢复：优先用保存下来的集数和进度
         val savedIndex = if (freshStart) -1 else savedInstanceState?.getInt(STATE_INDEX, -1) ?: -1
         val startIndex = (if (savedIndex >= 0) savedIndex else intent.getIntExtra(EXTRA_INDEX, 0))
@@ -318,9 +325,13 @@ class PlayerActivity : ComponentActivity() {
     private fun rememberPosition() {
         val controller = viewModel.controller ?: return
         val item = controller.currentMediaItem
-        // MediaController 在切集/回收瞬间可能拿不到条目；退回 localConfiguration 里的 uri，
-        // 不要把这一帧的进度直接丢掉（丢掉就是「看了但没进记录」）
-        val uri = item?.mediaId?.takeIf { it.isNotBlank() }
+        val index = controller.currentMediaItemIndex
+        // 优先按「当前第几条」回查本次播放列表自己的 key：网盘每集是 quark://<fid>，
+        // 切集瞬间 controller 上的条目可能还没换过来，直接读 mediaId 会把新一集的
+        // 进度写回上一集。下标映射是同步的，不受条目替换/解析竞态影响。
+        val fromPlaylist = if (index >= 0) playlist.getOrNull(index)?.key?.takeIf { it.isNotBlank() } else null
+        val uri = fromPlaylist
+            ?: item?.mediaId?.takeIf { it.isNotBlank() }
             ?: item?.localConfiguration?.uri?.toString()
             ?: return
         if (uri.isBlank()) return
